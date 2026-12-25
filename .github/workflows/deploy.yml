@@ -17,10 +17,15 @@ on:
         options:
           - storemesh-bff
           - storemesh-frontend
+          - storemesh-analytics-service
           - storemesh-product-service
           - storemesh-inventory-service
           - storemesh-order-service
           - storemesh-user-service
+      kafka_brokers:
+        description: Comma-separated external Kafka brokers (required only for storemesh-analytics-service)
+        required: false
+        type: string
       namespace:
         description: Kubernetes namespace for the release
         required: true
@@ -73,6 +78,7 @@ jobs:
       - name: Validate inputs
         env:
           CHART: ${{ inputs.chart }}
+          KAFKA_BROKERS: ${{ inputs.kafka_brokers }}
           NAMESPACE: ${{ inputs.namespace }}
           IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
@@ -83,20 +89,37 @@ jobs:
           case "$IMAGE_TAG" in
             *[!A-Za-z0-9._-]*|'') echo "image_tag contains invalid characters" >&2; exit 1 ;;
           esac
-          helm lint "$CHART"
+          if [ "$CHART" = "storemesh-analytics-service" ]; then
+            test -n "$KAFKA_BROKERS" || {
+              echo "kafka_brokers is required for storemesh-analytics-service" >&2
+              exit 1
+            }
+            # Helm --set values use commas as separators. Escape them so a
+            # multi-broker list is preserved as one string value.
+            escaped_brokers="${KAFKA_BROKERS//,/\\,}"
+            helm lint "$CHART" --set-string "kafka.brokers=$escaped_brokers"
+          else
+            helm lint "$CHART"
+          fi
 
       - name: Deploy chart
         env:
           CHART: ${{ inputs.chart }}
+          KAFKA_BROKERS: ${{ inputs.kafka_brokers }}
           NAMESPACE: ${{ inputs.namespace }}
           IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
-          helm upgrade --install "$CHART" "$CHART" \
-            --namespace "$NAMESPACE" \
-            --create-namespace \
-            --set "image.tag=$IMAGE_TAG" \
-            --wait \
-            --timeout 10m
+          args=(upgrade --install "$CHART" "$CHART"
+            --namespace "$NAMESPACE"
+            --create-namespace
+            --set "image.tag=$IMAGE_TAG"
+            --wait
+            --timeout 10m)
+          if [ "$CHART" = "storemesh-analytics-service" ]; then
+            escaped_brokers="${KAFKA_BROKERS//,/\\,}"
+            args+=(--set-string "kafka.brokers=$escaped_brokers")
+          fi
+          helm "${args[@]}"
 
       - name: Verify deployment
         env:
